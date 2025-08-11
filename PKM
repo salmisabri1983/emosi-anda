@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aplikasi Pengesan Emosi</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Font Awesome for icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" />
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- Firebase SDK -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, onSnapshot, collection, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Akses pembolehubah global yang disediakan oleh persekitaran Canvas
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+    const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+    let db;
+    let auth;
+    let userId;
+    let emotionsData = [];
+    let highestEmotion = null;
+    let isAuthReady = false;
+    let isLoading = true;
+    let chartInstance;
+    let isPdfLibLoaded = false;
+    let isGeneratingPdf = false;
+    
+    // Peta emoji dan butiran emosi
+    const emojiMap = {
+      '😊': 'Gembira',
+      '😢': 'Sedih',
+      '😠': 'Marah',
+      '😩': 'Kecewa',
+      '😰': 'Takut',
+      '😐': 'Biasa'
+    };
+    const emotionDetails = {
+      'Gembira': {
+        meaning: 'Gembira adalah perasaan positif yang melibatkan keseronokan, kepuasan, dan rasa gembira yang mendalam. Ia sering dikaitkan dengan pengalaman yang menyeronokkan dan pencapaian.',
+        steps: [
+          { step: '1. Kongsikan kegembiraan anda', description: 'Ceritakan pengalaman positif anda kepada rakan, keluarga, atau orang yang anda sayangi. Kongsikan senyuman anda dan berbual tentang detik-detik gembira anda. Berkongsi kegembiraan dapat menggandakan perasaan positif dan mengukuhkan hubungan sosial.' },
+          { step: '2. Hargai momen-momen kecil', description: 'Ambil masa seketika untuk merasai dan mensyukuri perkara-perkara baik yang berlaku dalam hidup anda, tidak kira betapa kecilnya. Anda boleh duduk di tempat yang tenang, tutup mata dan ingatkan diri anda tentang perkara-perkara baik ini. Ini membantu anda kekal positif dan menghargai kehidupan.' },
+          { step: '3. Libatkan diri dalam aktiviti kegemaran', description: 'Lakukan hobi atau aktiviti yang sentiasa membawa senyuman di wajah anda, seperti mendengar muzik, memasak, atau melukis. Luangkan sekurang-kurangnya 30 minit sehari untuk aktiviti ini. Ini membantu mengisi semula tenaga dan meningkatkan mood anda.' },
+          { step: '4. Beri senyuman', description: 'Amalan ringkas ini boleh menyebarkan kegembiraan dan meningkatkan mood anda serta orang di sekeliling. Senyumlah kepada orang yang anda temui, kerana senyuman adalah satu bahasa universal yang membawa impak positif.' },
+          { step: '5. Tulis dalam jurnal kesyukuran', description: 'Catat tiga perkara yang anda syukuri setiap hari dalam buku nota atau jurnal. Ini membantu mengekalkan perasaan positif dan sentiasa mengingati kebaikan dalam hidup anda. Tuliskan kenapa anda bersyukur dengan setiap perkara tersebut.' }
+        ]
+      },
+      'Sedih': {
+        meaning: 'Sedih adalah emosi semula jadi yang muncul sebagai respons kepada kehilangan, kekecewaan, atau kesakitan. Perasaan ini adalah sebahagian daripada proses penyembuhan diri.',
+        steps: [
+          { step: '1. Terima perasaan anda', description: 'Izinkan diri anda untuk merasa sedih tanpa rasa bersalah atau menghakimi diri sendiri. Biarkan diri anda menangis jika perlu. Ia adalah emosi yang sah dan penting untuk proses penyembuhan, dan ia menunjukkan anda berani untuk merasa.' },
+          { step: '2. Dapatkan sokongan sosial', description: 'Hubungi rakan atau keluarga yang dipercayai untuk berkongsi perasaan anda. Berbual tentang apa yang anda rasa boleh mengurangkan beban emosi. Anda tidak perlu menyelesaikan masalah, cukup hanya meluahkan perasaan anda kepada seseorang yang peduli.' },
+          { step: '3. Lakukan aktiviti menenangkan', description: 'Dengar muzik kegemaran, tonton filem yang menggembirakan, atau berjalan-jalan di alam semula jadi. Aktiviti-aktiviti ini membantu mengalihkan perhatian dan menenangkan minda anda, walaupun untuk seketika.' },
+          { step: '4. Luahkan melalui seni', description: 'Tuliskan perasaan anda dalam jurnal tanpa menghakimi, atau cuba melukis atau melakar untuk meluahkan emosi. Ini adalah cara yang sihat untuk memproses kesedihan dan mencari jalan keluar bagi perasaan yang terpendam.' },
+          { step: '5. Berehat dan pulihkan diri', description: 'Ambil masa untuk diri sendiri, berehat secukupnya, dan pastikan anda menjaga kesihatan fizikal. Berehat dari rutin harian adalah penting untuk pulih. Tidur yang cukup, makan makanan berkhasiat, dan luangkan masa untuk bersendirian.' }
+        ]
+      },
+      'Marah': {
+        meaning: 'Marah adalah emosi kuat yang sering timbul apabila kita merasa tidak adil, dicederakan, atau terancam. Ia boleh menjadi isyarat untuk melindungi diri kita atau menetapkan sempadan.',
+        steps: [
+          { step: '1. Hentikan tindakan', description: 'Apabila rasa marah mula membuak, berhenti sejenak, tarik nafas dalam-dalam dan hitung sehingga 10. Lakukan ini dengan perlahan-lahan. Tarik nafas dari hidung, tahan, dan hembus melalui mulut. Ini membantu anda mengawal impuls dan memberi ruang untuk berfikir sebelum bertindak.' },
+          { step: '2. Alihkan perhatian', description: 'Alihkan fikiran anda dari punca kemarahan dengan melakukan aktiviti fizikal seperti berjalan pantas, berlari, atau senaman ringan selama 15 minit. Ini membantu melepaskan ketegangan fizikal dan emosi. Anda juga boleh cuba membersihkan bilik atau menyusun meja.' },
+          { step: '3. Ekspresikan kemarahan secara sihat', description: 'Luahkan perasaan anda secara lisan dengan tenang kepada pihak yang berkaitan, atau tuliskan kemarahan anda di atas kertas kemudian koyakkannya. Ini melepaskan emosi tanpa menyakiti orang lain. Tuliskan apa yang anda rasa tanpa menapisnya.' },
+          { step: '4. Kenal pasti punca sebenar', description: 'Cuba fahami mengapa anda berasa marah dan apa yang boleh anda lakukan untuk menyelesaikan masalah tersebut. Tanyalah diri anda, "Kenapa saya marah?" dan "Apa yang boleh saya ubah?" Mengenal pasti punca adalah langkah pertama untuk menguruskan emosi.' },
+          { step: '5. Tetapkan sempadan', description: 'Apabila perlu, beritahu orang lain dengan jelas dan sopan tentang apa yang anda boleh dan tidak boleh terima. Latih cara untuk mengatakan "tidak" dengan sopan. Ini membantu melindungi diri anda dari situasi yang mencetuskan kemarahan.' }
+        ]
+      },
+      'Kecewa': {
+        meaning: 'Kecewa adalah perasaan sedih atau tidak puas hati yang timbul apabila harapan atau jangkaan tidak tercapai. Ia adalah emosi yang sangat biasa dalam kehidupan.',
+        steps: [
+          { step: '1. Terima hakikat', description: 'Akui bahawa kekecewaan adalah sebahagian daripada kehidupan dan tidak semua perkara akan berjalan seperti yang dirancang. Jangan menyalahkan diri sendiri. Penerimaan adalah kunci untuk bergerak ke hadapan dan membuka diri kepada peluang lain.' },
+          { step: '2. Fokus pada yang boleh dikawal', description: 'Senaraikan perkara yang berada dalam kawalan anda dan lepaskan perkara yang di luar kawalan anda. Contohnya, anda tidak boleh mengawal keputusan orang lain, tetapi anda boleh mengawal cara anda bertindak balas. Menguasai apa yang boleh anda ubah memberikan anda rasa kekuatan.' },
+          { step: '3. Tetapkan semula matlamat', description: 'Ubah matlamat atau jangkaan anda kepada sesuatu yang lebih realistik dan boleh dicapai. Pecahkan matlamat besar kepada langkah-langkah kecil. Ini membantu anda mendapatkan semula momentum dan keyakinan diri.' },
+          { step: '4. Belajar dari pengalaman', description: 'Cari pengajaran di sebalik kekecewaan dan gunakan ia sebagai motivasi untuk menjadi lebih baik. Tanyalah diri anda, "Apa yang saya boleh belajar dari ini?" atau "Bagaimana saya boleh melakukannya dengan lebih baik pada masa akan datang?" Setiap kekecewaan adalah peluang untuk belajar dan berkembang.' },
+          { step: '5. Amalkan kesedaran diri', description: 'Meditasi atau senaman pernafasan boleh membantu anda menguruskan perasaan kecewa dengan lebih tenang dan berfikir dengan lebih rasional. Luangkan 5-10 minit untuk duduk di tempat yang tenang, bernafas dalam-dalam, dan perhatikan apa yang anda rasa.' }
+        ]
+      },
+      'Takut': {
+        meaning: 'Takut adalah respons semula jadi terhadap ancaman atau bahaya. Ia boleh menjadi emosi yang membina apabila ia membantu kita mengelakkan risiko, tetapi ia juga boleh melumpuhkan.',
+        steps: [
+          { step: '1. Kenal pasti ketakutan anda', description: 'Tuliskan apa yang membuatkan anda takut dalam buku nota. Kadang-kadang, menamakan ketakutan itu sendiri boleh mengurangkan kuasanya dan menjadikannya lebih mudah diuruskan. Pecahkan ketakutan anda kepada bahagian-bahagian kecil.' },
+          { step: '2. Bercakap dengan seseorang', description: 'Kongsikan ketakutan anda dengan orang yang anda percayai, seperti guru, kaunselor, atau rakan. Mereka mungkin dapat memberikan perspektif yang berbeza dan sokongan yang anda perlukan. Anda tidak perlu menghadapi ketakutan anda bersendirian.' },
+          { step: '3. Lakukan teknik relaksasi', description: 'Cuba yoga, meditasi, atau mendengar muzik yang menenangkan untuk mengurangkan tekanan fizikal yang disebabkan oleh rasa takut. Lakukan regangan badan yang ringkas atau tarik nafas dalam-dalam selama beberapa minit untuk menenangkan sistem saraf anda.' },
+          { step: '4. Hadapi secara bertahap', description: 'Ambil langkah kecil untuk menghadapi punca ketakutan anda. Contohnya, jika anda takut bercakap di khalayak, mulakan dengan berlatih di hadapan cermin sebelum mencuba di hadapan orang lain yang anda percayai. Jangan tergesa-gesa.' },
+          { step: '5. Ubah pemikiran negatif', description: 'Tukar pemikiran "Saya tidak boleh" kepada "Saya akan cuba". Ingatkan diri anda bahawa anda lebih kuat daripada yang anda sangka dan mampu mengatasi ketakutan anda. Tuliskan satu ayat positif untuk dibaca setiap hari.' }
+        ]
+      },
+      'Biasa': {
+        meaning: 'Emosi biasa merujuk kepada perasaan yang stabil dan tenang, tidak terlalu gembira atau sedih. Ia adalah keadaan emosi yang sering dialami dalam rutin harian.',
+        steps: [
+          { step: '1. Rasa bersyukur', description: 'Gunakan masa ini untuk merenung dan mensyukuri ketenangan yang anda rasai. Kestabilan emosi adalah satu kurniaan yang berharga. Fikirkan tentang perkara-perkara yang membolehkan anda merasai ketenangan ini.' },
+          { step: '2. Cuba aktiviti baru', description: 'Gunakan kestabilan emosi ini sebagai peluang untuk mencuba sesuatu yang baru seperti memasak, membaca buku baru, atau melawat tempat yang belum pernah anda pergi. Ini boleh menambah warna pada kehidupan harian anda.' },
+          { step: '3. Tetapkan matlamat kecil', description: 'Tuliskan matlamat kecil untuk diri sendiri, seperti membersihkan bilik atau menyusun jadual kerja. Mencapai matlamat ini boleh membawa rasa kepuasan dan menjadikan hari anda lebih bermakna.' },
+          { step: '4. Berhubung semula', description: 'Hubungi rakan atau keluarga untuk berbual dan mengekalkan hubungan sosial. Perbualan santai boleh meningkatkan kualiti hubungan dan membawa kebahagiaan. Bertanyakan khabar atau sekadar berbual kosong boleh membuat perbezaan yang besar.' },
+          { step: '5. Amalkan kesedaran', description: 'Ambil masa untuk berdiam diri dan fokus pada sensasi semasa, seperti pernafasan anda atau bunyi di sekeliling. Latih diri anda untuk hidup pada masa kini, dan anda akan lebih memahami diri anda sendiri.' }
+        ]
+      }
+    };
+
+    // Fungsi untuk memuatkan skrip luaran secara dinamik
+    const loadScripts = async () => {
+      return new Promise((resolve, reject) => {
+        const html2canvasScript = document.createElement('script');
+        html2canvasScript.src = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js";
+        html2canvasScript.onload = () => {
+          const jspdfScript = document.createElement('script');
+          jspdfScript.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+          jspdfScript.onload = () => {
+            isPdfLibLoaded = true;
+            console.log("Pustaka HTML2Canvas dan jspdf dimuatkan.");
+            resolve();
+          };
+          jspdfScript.onerror = () => {
+            console.error("Gagal memuatkan pustaka jspdf.");
+            reject();
+          };
+          document.body.appendChild(jspdfScript);
+        };
+        html2canvasScript.onerror = () => {
+          console.error("Gagal memuatkan pustaka html2canvas.");
+          reject();
+        };
+        document.body.appendChild(html2canvasScript);
+      });
+    };
+
+    // Inisialisasi Firebase dan sediakan pengesahan
+    window.onload = async () => {
+      try {
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        onAuthStateChanged(auth, (user) => {
+          if (user) {
+            userId = user.uid;
+            console.log("Pengguna disahkan. UID:", userId);
+          } else {
+            userId = null;
+            console.log("Pengguna tidak disahkan.");
+          }
+          isAuthReady = true;
+          initializeAppListeners();
+          
+          const loadingScreen = document.getElementById('loading-screen');
+          if (loadingScreen) {
+              loadingScreen.classList.add('hidden');
+          }
+          document.getElementById('app-container').classList.remove('hidden');
+        });
+
+        if (initialAuthToken) {
+          await signInWithCustomToken(auth, initialAuthToken).catch(error => {
+            console.error("Ralat pengesahan Firebase dengan token tersuai: ", error);
+            signInAnonymously(auth);
+          });
+        } else {
+          await signInAnonymously(auth);
+        }
+
+        await loadScripts();
+      } catch (e) {
+        console.error("Ralat semasa memulakan Firebase:", e);
+        document.getElementById('app-container').innerHTML = `<div class="flex items-center justify-center min-h-screen bg-gray-100 p-4"><div class="bg-white p-8 rounded-xl shadow-lg"><p class="text-red-500 font-bold">Ralat semasa memulakan Firebase. Sila cuba lagi.</p></div></div>`;
+      }
+    };
+    
+    // Fungsi untuk menyediakan pendengar data Firestore
+    const initializeAppListeners = () => {
+      if (db && isAuthReady && userId) {
+        const collectionName = `/artifacts/${appId}/users/${userId}/emotions`;
+        const q = collection(db, collectionName);
+
+        onSnapshot(q, (querySnapshot) => {
+          emotionsData = [];
+          let maxCount = -1;
+          highestEmotion = null;
+          querySnapshot.forEach((doc) => {
+            const data = doc.data();
+            emotionsData.push({ id: doc.id, ...data });
+            if (data.count > maxCount) {
+              maxCount = data.count;
+              highestEmotion = { id: doc.id, name: emojiMap[doc.id], count: data.count };
+            }
+          });
+          renderUI();
+          isLoading = false;
+        }, (error) => {
+          console.error("Gagal mendapatkan emosi: ", error);
+          document.getElementById('app-container').innerHTML = `<div class="flex items-center justify-center min-h-screen bg-gray-100 p-4"><div class="bg-white p-8 rounded-xl shadow-lg"><p class="text-red-500 font-bold">Gagal mendapatkan data emosi. Sila semak sambungan anda.</p></div></div>`;
+          isLoading = false;
+        });
+      }
+    };
+
+    // Fungsi untuk mengendalikan pemilihan emoji
+    window.handleEmojiClick = async (emoji) => {
+      if (isLoading) {
+        console.error("Aplikasi sedang memuatkan atau sambungan tidak tersedia. Sila tunggu.");
+        return;
+      }
+
+      try {
+        const collectionName = `/artifacts/${appId}/users/${userId}/emotions`;
+        const docRef = doc(db, collectionName, emoji);
+
+        await runTransaction(db, async (transaction) => {
+          const docSnap = await transaction.get(docRef);
+          if (!docSnap.exists()) {
+            transaction.set(docRef, { count: 1 });
+          } else {
+            const newCount = docSnap.data().count + 1;
+            transaction.update(docRef, { count: newCount });
+          }
+        });
+      } catch (e) {
+        console.error("Transaksi gagal: ", e);
+      }
+    };
+
+    // Fungsi untuk mengemas kini UI
+    const renderUI = () => {
+      const today = new Date();
+      const options = { year: 'numeric', month: 'long', day: 'numeric' };
+      const formattedDate = today.toLocaleDateString('ms-MY', options);
+      const dayOfWeek = today.toLocaleDateString('ms-MY', { weekday: 'long' });
+      const totalCount = emotionsData.reduce((sum, e) => sum + e.count, 0);
+
+      document.getElementById('report-day').textContent = dayOfWeek;
+      document.getElementById('report-date').textContent = formattedDate;
+      document.getElementById('report-total-count').textContent = totalCount;
+      document.getElementById('report-highest-emotion').textContent = highestEmotion ? `${highestEmotion.name} (${highestEmotion.count})` : 'Tiada data';
+      
+      const highestEmotionButton = document.getElementById('highest-emotion-button');
+      if (highestEmotion) {
+          highestEmotionButton.classList.remove('hidden');
+          highestEmotionButton.innerHTML = `<span>Lihat Maklumat Lanjut tentang ${highestEmotion.name}</span><i class="fas fa-arrow-right"></i>`;
+      } else {
+          highestEmotionButton.classList.add('hidden');
+      }
+
+      const allEmotionsContainer = document.getElementById('all-emotions-container');
+      allEmotionsContainer.innerHTML = '';
+      emotionsData.forEach(e => {
+        const emotionDiv = document.createElement('div');
+        emotionDiv.className = 'bg-gray-100 p-4 rounded-xl shadow flex flex-col items-center';
+        emotionDiv.innerHTML = `
+          <span class="text-5xl">${e.id}</span>
+          <span class="text-lg font-semibold text-gray-700 mt-2">${emojiMap[e.id]}</span>
+          <span class="text-sm text-gray-500 mt-1">Jumlah: ${e.count}</span>
+        `;
+        allEmotionsContainer.appendChild(emotionDiv);
+      });
+      
+      const detailedSummaryContainer = document.getElementById('detailed-summary');
+      detailedSummaryContainer.innerHTML = getDetailedSummary(totalCount, highestEmotion);
+      
+      renderChart('emosiChart');
+    };
+
+    // Fungsi untuk mencipta ringkasan terperinci untuk laporan
+    const getDetailedSummary = (totalCount, highestEmotion) => {
+      if (!highestEmotion) {
+        return `
+          <p class="text-gray-700">Laporan ini merangkumi data emosi terkini yang direkodkan melalui aplikasi pengesan emosi ini. Ia bertujuan untuk memberikan gambaran keseluruhan mengenai trend emosi pengguna pada hari ini.</p>
+          <p class="text-gray-500 mt-2">Tiada data emosi yang direkodkan lagi. Sila gunakan aplikasi untuk mula mengesan emosi anda.</p>
+        `;
+      }
+      
+      const highestEmotionMeaning = emotionDetails[highestEmotion.name]?.meaning;
+      let html = `<div class="space-y-4 text-left">
+        <p class="text-gray-700">Laporan ini merangkumi data emosi terkini yang direkodkan melalui aplikasi pengesan emosi ini. Ia bertujuan untuk memberikan gambaran keseluruhan mengenai trend emosi pengguna pada hari ini.</p>
+        <p>Berdasarkan data yang terkumpul, emosi tertinggi yang direkodkan ialah <strong class="text-blue-600">${highestEmotion.name}</strong> dengan jumlah sebanyak <strong class="text-blue-600">${highestEmotion.count}</strong> pilihan. Ini menunjukkan bahawa emosi ini adalah yang paling dominan buat masa ini.</p>`;
+      
+      if (highestEmotionMeaning) {
+        html += `
+          <div class="border-l-4 border-blue-500 pl-4 py-2 bg-blue-50 rounded-md">
+            <p class="font-semibold text-gray-800">Maksud Emosi Paling Dominan:</p>
+            <p class="text-gray-700">${highestEmotionMeaning}</p>
+          </div>
+        `;
+      }
+
+      html += `<p class="text-gray-700">Secara keseluruhan, dapatan ini menyoroti keadaan emosi yang paling dominan di kalangan pengguna, memberikan titik permulaan untuk memahami dan menguruskan emosi secara lebih efektif.</p></div>`;
+      return html;
+    };
+
+    // Fungsi untuk mencipta/mengemas kini carta
+    const renderChart = (canvasId) => {
+      if (chartInstance) {
+        chartInstance.destroy();
+      }
+    
+      if (emotionsData.length > 0) {
+        const labels = emotionsData.map(e => emojiMap[e.id]);
+        const data = emotionsData.map(e => e.count);
+        const ctx = document.getElementById(canvasId).getContext('2d');
+        chartInstance = new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels: labels,
+            datasets: [{
+              label: 'Jumlah Pilihan',
+              data: data,
+              backgroundColor: [
+                'rgba(255, 206, 86, 0.6)', // Gembira
+                'rgba(54, 162, 235, 0.6)', // Sedih
+                'rgba(255, 99, 132, 0.6)', // Marah
+                'rgba(153, 102, 255, 0.6)', // Kecewa
+                'rgba(75, 192, 192, 0.6)', // Takut
+                'rgba(201, 203, 207, 0.6)'  // Biasa
+              ],
+              borderColor: [
+                'rgba(255, 206, 86, 1)',
+                'rgba(54, 162, 235, 1)',
+                'rgba(255, 99, 132, 1)',
+                'rgba(153, 102, 255, 1)',
+                'rgba(75, 192, 192, 1)',
+                'rgba(201, 203, 207, 1)'
+              ],
+              borderWidth: 1
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+              y: {
+                beginAtZero: true,
+                ticks: {
+                  stepSize: 1,
+                  precision: 0
+                }
+              }
+            }
+          }
+        });
+      }
+    };
+    
+    // Fungsi untuk memuat turun data sebagai CSV
+    window.handleDownload = () => {
+      const header = ['Emoji', 'Nama Emosi', 'Jumlah'];
+      const rows = emotionsData.map(e => [e.id, emojiMap[e.id], e.count]);
+      const csvContent = "data:text/csv;charset=utf-8," +
+        header.join(',') + '\n' +
+        rows.map(row => row.join(',')).join('\n');
+      const encodedUri = encodeURI(csvContent);
+      const link = document.createElement('a');
+      link.setAttribute('href', encodedUri);
+      link.setAttribute('download', 'data_emosi.csv');
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    };
+
+    // Fungsi untuk menjana dan memuat turun laporan PDF
+    window.handleDownloadPdf = async () => {
+      if (!isPdfLibLoaded) {
+        console.error("Pustaka PDF belum dimuatkan sepenuhnya. Sila tunggu.");
+        return;
+      }
+      
+      isGeneratingPdf = true;
+      document.getElementById('pdf-download-button').textContent = 'Menjana PDF...';
+      document.getElementById('pdf-download-button').disabled = true;
+
+      const { jsPDF } = window.jspdf;
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const margin = 10;
+
+      const reportElement = document.getElementById('pdf-report-container');
+      reportElement.style.display = 'block'; // Paparkan bekas untuk html2canvas
+
+      // Sediakan carta untuk laporan PDF
+      renderChart('pdfChart');
+      
+      try {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        
+        const canvas = await window.html2canvas(reportElement, {
+          scale: 2,
+          useCORS: true
+        });
+
+        const imgData = canvas.toDataURL('image/png');
+        const imgWidth = pdfWidth - margin * 2;
+        const imgHeight = (canvas.height * imgWidth) / canvas.width;
+        
+        pdf.addImage(imgData, 'PNG', margin, margin, imgWidth, imgHeight);
+        pdf.save('Laporan_Emosi_Harian.pdf');
+      } catch (e) {
+        console.error("Gagal menjana laporan PDF:", e);
+      } finally {
+        reportElement.style.display = 'none'; // Sembunyikan bekas semula
+        isGeneratingPdf = false;
+        document.getElementById('pdf-download-button').textContent = 'Muat Turun Laporan PDF';
+        document.getElementById('pdf-download-button').disabled = false;
+      }
+    };
+    
+    // Fungsi untuk memaparkan modal
+    window.showModal = () => {
+        if (!highestEmotion) return;
+        const details = emotionDetails[highestEmotion.name];
+        document.getElementById('modal-title').textContent = `Maklumat Lanjut: ${highestEmotion.name}`;
+        document.getElementById('modal-meaning').textContent = details.meaning;
+        const stepsList = document.getElementById('modal-steps');
+        stepsList.innerHTML = details.steps.map((item, index) => (
+            `<li key="${index}" class="text-gray-600"><strong class="text-blue-600">${item.step}:</strong> ${item.description}</li>`
+        )).join('');
+        document.getElementById('modal-overlay').classList.remove('hidden');
+    };
+    
+    // Fungsi untuk menyembunyikan modal
+    window.closeModal = () => {
+        document.getElementById('modal-overlay').classList.add('hidden');
+    };
+  </script>
+  
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+    body { font-family: 'Inter', sans-serif; }
+    .emoji-button {
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+    .emoji-button:hover {
+      transform: scale(1.1);
+      box-shadow: 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+    }
+    .emoji-button:active {
+      transform: scale(0.95);
+    }
+    .report-content {
+      background-color: #ffffff;
+      padding: 20px;
+      border-radius: 1rem;
+      box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+    }
+    .disabled-button {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .report-grid-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background-color: #f3f4f6;
+    }
+    .modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background-color: rgba(0, 0, 0, 0.5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      transition: opacity 0.3s ease;
+    }
+    .modal-content {
+      background-color: white;
+      padding: 2rem;
+      border-radius: 1rem;
+      max-width: 90%;
+      max-height: 90%;
+      overflow-y: auto;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+      position: relative;
+    }
+  </style>
+</head>
+<body class="bg-slate-50">
+
+  <!-- Skrin Memuatkan -->
+  <div id="loading-screen" class="flex items-center justify-center min-h-screen">
+    <div class="flex flex-col items-center space-y-4 bg-white p-8 rounded-xl shadow-lg">
+      <div class="w-12 h-12 border-4 border-t-4 border-gray-200 border-t-blue-500 rounded-full animate-spin"></div>
+      <p class="text-gray-600 font-semibold">Memuatkan aplikasi...</p>
+    </div>
+  </div>
+
+  <!-- Kontena Utama Aplikasi (Tersembunyi sehingga dimuatkan) -->
+  <div id="app-container" class="min-h-screen flex flex-col items-center p-4 font-sans text-gray-800 hidden">
+
+    <!-- Kontena untuk Laporan PDF (Disembunyikan pada paparan biasa) -->
+    <div id="pdf-report-container" class="p-8 bg-white" style="display: none; width: 210mm; min-height: 297mm;">
+      <h2 class="text-3xl font-extrabold text-blue-800 text-center mb-4">LAPORAN EMOSI HARIAN</h2>
+      <div class="border-b-2 border-gray-300 pb-2 mb-4">
+          <p class="text-sm text-gray-600">Tarikh: <span id="pdf-report-date"></span></p>
+          <p class="text-sm text-gray-600">Hari: <span id="pdf-report-day"></span></p>
+      </div>
+      <div class="grid grid-cols-2 gap-4 text-center mb-6">
+        <div class="bg-blue-50 p-3 rounded-lg">
+          <p class="text-md font-medium text-gray-700">Jumlah Pilihan</p>
+          <p class="text-2xl font-bold text-blue-600 mt-1"><span id="pdf-report-total-count">0</span></p>
+        </div>
+        <div class="bg-yellow-50 p-3 rounded-lg">
+          <p class="text-md font-medium text-gray-700">Emosi Paling Dominan</p>
+          <p class="text-2xl font-bold text-yellow-600 mt-1">
+            <span id="pdf-report-highest-emotion">Tiada data</span>
+          </p>
+        </div>
+      </div>
+      <div id="pdf-detailed-summary" class="text-left mb-6"></div>
+      <div class="w-full h-64 mb-6">
+        <canvas id="pdfChart"></canvas>
+      </div>
+      <div class="mt-6">
+        <h3 class="text-xl font-bold text-blue-700 mb-2">Jumlah Pilihan Mengikut Emosi</h3>
+        <div id="pdf-all-emotions-container" class="grid grid-cols-2 gap-4"></div>
+      </div>
+      <div class="grid grid-cols-2 gap-8 text-center mt-8">
+        <div class="flex flex-col items-center">
+          <div class="w-48 h-24 border-b border-gray-400 mt-2 mb-2"></div>
+          <p class="font-bold">Penyedia Laporan</p>
+        </div>
+        <div class="flex flex-col items-center">
+          <div class="w-48 h-24 border-b border-gray-400 mt-2 mb-2"></div>
+          <p class="font-bold">Pengesah Laporan</p>
+        </div>
+      </div>
+    </div>
+  
+    <div class="w-full max-w-4xl bg-white rounded-2xl shadow-2xl p-6 md:p-10 text-center space-y-8">
+      <h1 class="text-4xl font-extrabold text-blue-800 tracking-tight">
+        Aplikasi Pengesan Emosi
+      </h1>
+      <p class="text-gray-600 text-lg md:text-xl">
+        Sila pilih emoji yang paling menggambarkan perasaan anda sekarang.
+      </p>
+
+      <!-- Bahagian pemilihan emoji -->
+      <div class="grid grid-cols-3 md:grid-cols-6 gap-6 justify-items-center">
+        <button onclick="handleEmojiClick('😊')" class="flex flex-col items-center space-y-2 p-4 rounded-xl cursor-pointer transition-all duration-300 emoji-button hover:bg-gray-100">
+          <span class="text-6xl md:text-7xl">😊</span>
+          <span class="text-sm font-semibold text-gray-600 mt-2">Gembira</span>
+        </button>
+        <button onclick="handleEmojiClick('😢')" class="flex flex-col items-center space-y-2 p-4 rounded-xl cursor-pointer transition-all duration-300 emoji-button hover:bg-gray-100">
+          <span class="text-6xl md:text-7xl">😢</span>
+          <span class="text-sm font-semibold text-gray-600 mt-2">Sedih</span>
+        </button>
+        <button onclick="handleEmojiClick('😠')" class="flex flex-col items-center space-y-2 p-4 rounded-xl cursor-pointer transition-all duration-300 emoji-button hover:bg-gray-100">
+          <span class="text-6xl md:text-7xl">😠</span>
+          <span class="text-sm font-semibold text-gray-600 mt-2">Marah</span>
+        </button>
+        <button onclick="handleEmojiClick('😩')" class="flex flex-col items-center space-y-2 p-4 rounded-xl cursor-pointer transition-all duration-300 emoji-button hover:bg-gray-100">
+          <span class="text-6xl md:text-7xl">😩</span>
+          <span class="text-sm font-semibold text-gray-600 mt-2">Kecewa</span>
+        </button>
+        <button onclick="handleEmojiClick('😰')" class="flex flex-col items-center space-y-2 p-4 rounded-xl cursor-pointer transition-all duration-300 emoji-button hover:bg-gray-100">
+          <span class="text-6xl md:text-7xl">😰</span>
+          <span class="text-sm font-semibold text-gray-600 mt-2">Takut</span>
+        </button>
+        <button onclick="handleEmojiClick('😐')" class="flex flex-col items-center space-y-2 p-4 rounded-xl cursor-pointer transition-all duration-300 emoji-button hover:bg-gray-100">
+          <span class="text-6xl md:text-7xl">😐</span>
+          <span class="text-sm font-semibold text-gray-600 mt-2">Biasa</span>
+        </button>
+      </div>
+      
+      <hr class="border-gray-200" />
+
+      <!-- Bahagian Laporan yang diperkemas -->
+      <div class="report-content">
+        <div class="flex flex-col md:flex-row justify-between items-center mb-6 border-b pb-4">
+          <h2 class="text-3xl font-extrabold text-blue-800 tracking-tight mb-2 md:mb-0">RINGKASAN EMOSI HARIAN</h2>
+          <div class="text-right text-gray-600">
+            <p class="font-semibold" id="report-day"></p>
+            <p id="report-date"></p>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8 text-center">
+          <div class="bg-blue-50 p-4 rounded-lg shadow-sm">
+            <p class="text-lg font-medium text-gray-700">Jumlah Pilihan</p>
+            <p class="text-3xl font-bold text-blue-600 mt-1" id="report-total-count"></p>
+          </div>
+          <div class="bg-yellow-50 p-4 rounded-lg shadow-sm lg:col-span-3">
+            <p class="text-lg font-medium text-gray-700">Emosi Paling Dominan</p>
+            <p class="text-3xl font-bold text-yellow-600 mt-1" id="report-highest-emotion"></p>
+          </div>
+        </div>
+        <div id="detailed-summary" class="text-left space-y-4 text-lg"></div>
+      </div>
+      
+      <hr class="border-gray-200" />
+
+      <div class="mt-6">
+          <h2 class="text-3xl font-bold text-blue-700 mb-4">Graf Emosi Terkini</h2>
+          <div class="w-full h-80 md:h-96">
+            <canvas id="emosiChart"></canvas>
+          </div>
+        </div>
+      
+      <hr class="border-gray-200" />
+      
+      <!-- Bahagian semua emosi -->
+      <div class="space-y-6">
+        <h2 class="text-3xl font-bold text-blue-700">Semua Data Emosi Terkini</h2>
+        <div id="all-emotions-container" class="grid grid-cols-2 md:grid-cols-3 gap-6"></div>
+      </div>
+      
+      <hr class="border-gray-200" />
+      
+      <div class="flex flex-col md:flex-row space-y-4 md:space-y-0 md:space-x-4 justify-center">
+        <button onclick="handleDownload()" class="px-6 py-3 bg-blue-600 text-white font-semibold text-lg rounded-xl shadow-md hover:bg-blue-700 transition-colors duration-300 transform hover:scale-105">
+          Muat Turun Data CSV
+        </button>
+        <button id="pdf-download-button" onclick="handleDownloadPdf()" class="px-6 py-3 bg-red-600 text-white font-semibold text-lg rounded-xl shadow-md transition-colors duration-300 transform hover:scale-105 hover:bg-red-700">
+          Muat Turun Laporan PDF
+        </button>
+      </div>
+      
+      <hr class="border-gray-200" />
+
+      <!-- Bahagian emosi tertinggi -->
+      <div class="space-y-6">
+        <h2 class="text-3xl font-bold text-blue-700">Maklumat Emosi Tertinggi</h2>
+        <div class="flex flex-col items-center space-y-4">
+          <button id="highest-emotion-button" onclick="showModal()" class="flex items-center space-x-2 px-6 py-3 bg-indigo-600 text-white font-semibold text-lg rounded-xl shadow-md hover:bg-indigo-700 transition-colors duration-300 transform hover:scale-105 hidden">
+          </button>
+          <p id="no-emotion-data-text" class="text-gray-500">Pilih sekurang-kurangnya satu emoji untuk melihat butiran emosi tertinggi.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal untuk Maklumat Lanjut -->
+    <div id="modal-overlay" class="modal-overlay hidden">
+      <div class="modal-content">
+        <div class="flex justify-between items-center pb-4 border-b border-gray-200 mb-4">
+          <h3 id="modal-title" class="text-2xl font-bold text-blue-800"></h3>
+          <button onclick="closeModal()" class="text-gray-500 hover:text-gray-800 transition-colors duration-200">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <div class="space-y-6">
+          <div>
+            <h4 class="text-xl font-semibold text-gray-700 mb-2">Maksud:</h4>
+            <p id="modal-meaning" class="text-gray-600"></p>
+          </div>
+          <div>
+            <h4 class="text-xl font-semibold text-gray-700 mb-2">Langkah-langkah yang disyorkan:</h4>
+            <ul id="modal-steps" class="list-disc list-inside space-y-3 pl-4"></ul>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</body>
+</html>
